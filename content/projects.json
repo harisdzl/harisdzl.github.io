@@ -1,18 +1,1 @@
-[
-  {
-    "slug": "focus-timer",
-    "title": "Focus Timer",
-    "year": "2026",
-    "desc": "A pomodoro-style timer with keyboard control. Built for my own desk, kept because it works.",
-    "tags": ["tool"],
-    "app": "focus-timer"
-  },
-  {
-    "slug": "this-site",
-    "title": "This Site",
-    "year": "2026",
-    "desc": "A personal site with no build step — HTML, CSS, and one JavaScript file. Instant loads by construction.",
-    "tags": ["web"],
-    "app": ""
-  }
-]
+[]
