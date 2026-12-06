@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>haris@web</title>
+  <meta name="description" content="Haris — work, writing, ideas.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <header>
+    <div class="prompt"><span class="user">haris</span>@web <span class="path">~</span>$</div>
+    <nav>
+      <a href="#/" data-nav="home">home</a>
+      <a href="#/work" data-nav="work">work</a>
+      <a href="#/writing" data-nav="writing">writing</a>
+      <a href="#/ideas" data-nav="ideas">ideas</a>
+      <a href="#/about" data-nav="about">about</a>
+    </nav>
+  </header>
+
+  <main id="main"></main>
+
+  <footer>
+    <span>© <span id="year"></span> <span id="foot-name"></span></span>
+    <span><kbd>⌘K</kbd> search · <kbd>h</kbd> <kbd>w</kbd> <kbd>r</kbd> <kbd>i</kbd></span>
+  </footer>
+
+  <div id="palette" class="palette" hidden>
+    <div class="palette-box">
+      <input id="palette-input" type="text" placeholder="jump to…" autocomplete="off" spellcheck="false">
+      <ul id="palette-results"></ul>
+    </div>
+  </div>
+
+  <script src="content.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+[
+  { "title": "A habit tracker that's just a calendar you can click", "status": "idea", "note": "no streaks, no guilt — just ink on days" },
+  { "title": "URL shortener that encodes the note in the slug", "status": "idea", "note": "self-describing links, no database" },
+  { "title": "Reading log as a plain text file, rendered here", "status": "building", "note": "books as markdown, one line per finish" },
+  { "title": "Focus timer with a quiet interface", "status": "done", "note": "shipped — see work" }
+]

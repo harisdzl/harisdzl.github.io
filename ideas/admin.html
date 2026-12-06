@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>admin — haris@web</title>
+  <meta name="robots" content="noindex">
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    /* admin-only styles */
+    .bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      margin: 0 0 22px; padding-bottom: 14px; border-bottom: 1px dashed var(--line);
+    }
+    .field { margin-bottom: 16px; }
+    .field label { display: block; color: var(--dim); font-size: 12.5px; margin-bottom: 4px; }
+    .field input[type="text"], .field input[type="email"],
+    .field textarea, .field select {
+      width: 100%; background: var(--bg); color: var(--fg);
+      border: 1px solid var(--line); padding: 8px 10px;
+      font: inherit; font-size: 13.5px; border-radius: 0;
+    }
+    .field input:focus, .field textarea:focus, .field select:focus {
+      outline: none; border-color: var(--accent);
+    }
+    .field textarea { min-height: 90px; resize: vertical; }
+    .card {
+      border: 1px solid var(--line); padding: 14px 16px; margin-bottom: 14px;
+    }
+    .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+    .card-head .t { color: var(--fg); }
+    .btn {
+      background: none; color: var(--fg); border: 1px solid var(--line);
+      font: inherit; font-size: 13px; padding: 6px 14px; cursor: pointer;
+    }
+    .btn:hover { border-color: var(--fg); }
+    .btn.primary { color: var(--accent); border-color: var(--accent); }
+    .btn.primary:hover { background: rgba(126, 231, 135, 0.08); }
+    .btn.danger { color: #f85149; border-color: #f85149; }
+    .btn.danger:hover { background: rgba(248, 81, 73, 0.08); }
+    .btn.small { padding: 3px 10px; font-size: 12px; }
+    .tabs { display: flex; gap: 18px; margin-bottom: 20px; }
+    .tabs button {
+      background: none; border: none; color: var(--dim); font: inherit;
+      font-size: 14px; cursor: pointer; padding: 0;
+    }
+    .tabs button.active { color: var(--accent); }
+    .tabs button.active::before { content: "> "; }
+    #toast {
+      position: fixed; bottom: 54px; right: 20px; max-width: 380px;
+      border: 1px solid var(--line); background: var(--bg);
+      padding: 10px 14px; font-size: 13px; display: none; white-space: pre-wrap;
+    }
+    #toast.ok { border-color: var(--accent); color: var(--accent); display: block; }
+    #toast.err { border-color: #f85149; color: #f85149; display: block; }
+    .hint { color: var(--dim); font-size: 12.5px; margin: -8px 0 16px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+    @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
+    .login-box { max-width: 480px; }
+    .login-box p { color: var(--dim); font-size: 13.5px; margin-bottom: 12px; }
+    .login-box code { color: var(--amber); }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="prompt"><span class="user">haris</span>@web <span class="path">~/admin</span>$</div>
+    <nav>
+      <a href="./">view site</a>
+    </nav>
+  </header>
+
+  <main id="main" style="max-width: 720px;"></main>
+
+  <div id="toast"></div>
+
+  <script>
+    /* ================= config — fill these in after creating the repo ================= */
+    const GH_OWNER = "YOUR_GITHUB_USERNAME";   // e.g. "haris"
+    const GH_REPO  = "YOUR_REPO_NAME";         // e.g. "haris.github.io"
+    const GH_BRANCH = "main";
+
+    const FILE_FOR = {
+      site: "content/site.json",
+      projects: "content/projects.json",
+      posts: "content/posts.json",
+      ideas: "content/ideas.json",
+    };
+
+    const $main = document.getElementById("main");
+    const $toast = document.getElementById("toast");
+    let DATA = null;   // working copy of all content
+    let SHAS = {};     // current file shas from GitHub (needed to overwrite)
+    let section = "site";
+
+    /* ================= github api ================= */
+
+    function token() { return localStorage.getItem("gh_token") || ""; }
+
+    async function gh(path, opts = {}) {
+      const res = await fetch(`https://api.github.com${path}`, {
+        ...opts,
+        headers: {
+          "Authorization": `Bearer ${token()}`,
+          "Accept": "application/vnd.github+json",
+          "Content-Type": "application/json",
+          ...(opts.headers || {}),
+        },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.message || `GitHub API error ${res.status}`);
+      return body;
+    }
+
+    async function fetchShas() {
+      const files = Object.values(FILE_FOR);
+      await Promise.all(files.map(async (path) => {
+        try {
+          const meta = await gh(`/repos/${GH_OWNER}/${GH_REPO}/contents/${path}?ref=${GH_BRANCH}`);
+          SHAS[path] = meta.sha;
+        } catch { SHAS[path] = null; } // new file
+      }));
+    }
+
+    async function fetchRemote() {
+      const [site, projects, posts, ideas] = await Promise.all(
+        Object.values(FILE_FOR).map((path) =>
+          gh(`/repos/${GH_OWNER}/${GH_REPO}/contents/${path}?ref=${GH_BRANCH}`)
+            .then((m) => JSON.parse(atob(m.content.replace(/\n/g, ""))))
+        )
+      );
+      DATA = { site, projects, posts, ideas };
+    }
+
+    async function commitFile(path, json, message) {
+      const content = btoa(unescape(encodeURIComponent(JSON.stringify(json, null, 2) + "\n")));
+      return gh(`/repos/${GH_OWNER}/${GH_REPO}/contents/${path}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          message,
+          content,
+          branch: GH_BRANCH,
+          ...(SHAS[path] ? { sha: SHAS[path] } : {}),
+        }),
+      });
+    }
+
+    /* ================= boot / login ================= */
+
+    function toast(msg, ok = true) {
+      $toast.className = ok ? "ok" : "err";
+      $toast.textContent = msg;
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => { $toast.className = ""; }, 5000);
+    }
+
+    function renderLogin() {
+      $main.innerHTML = `
+        <div class="login-box">
+          <h2><span class="mark">▮</span> connect</h2>
+          <p>Paste a GitHub <strong>personal access token</strong> to publish changes.
+             It stays in <em>this browser only</em> (localStorage) and is sent straight to
+             GitHub's API — nowhere else.</p>
+          <p>Create one at <code>github.com/settings/tokens</code> with
+             <code>repo</code> scope only.</p>
+          <div class="field">
+            <label>token</label>
+            <input type="text" id="tok" placeholder="ghp_…" autocomplete="off">
+          </div>
+          <button class="btn primary" id="connect">connect</button>
+        </div>`;
+      document.getElementById("connect").onclick = async () => {
+        const t = document.getElementById("tok").value.trim();
+        if (!t) return;
+        localStorage.setItem("gh_token", t);
+        try {
+          await gh("/user");
+          await start();
+        } catch (e) {
+          localStorage.removeItem("gh_token");
+          toast(e.message, false);
+        }
+      };
+    }
+
+    async function start() {
+      $main.innerHTML = "<p>loading content…</p>";
+      try {
+        await Promise.all([fetchRemote(), fetchShas()]);
+        renderAdmin();
+      } catch (e) {
+        toast(e.message, false);
+        renderLogin();
+      }
+    }
+
+    /* ================= admin ui ================= */
+
+    function renderAdmin() {
+      $main.innerHTML = `
+        <div class="bar">
+          <button class="btn" id="logout">disconnect</button>
+          <span style="color:var(--dim);font-size:12.5px">editing ${GH_OWNER}/${GH_REPO} · branch ${GH_BRANCH}</span>
+        </div>
+        <div class="tabs">
+          ${["site", "projects", "posts", "ideas"].map((s) =>
+            `<button data-sec="${s}" class="${s === section ? "active" : ""}">${s}</button>`).join("")}
+        </div>
+        <div id="sec"></div>`;
+      document.getElementById("logout").onclick = () => {
+        localStorage.removeItem("gh_token");
+        renderLogin();
+      };
+      $main.querySelectorAll(".tabs button").forEach((b) =>
+        b.onclick = () => { section = b.dataset.sec; renderAdmin(); });
+      renderSection();
+    }
+
+    function field(label, value, key, opts = {}) {
+      const input = opts.multiline
+        ? `<textarea data-key="${key}" ${opts.rows ? `rows="${opts.rows}"` : ""}>${esc(value || "")}</textarea>`
+        : opts.options
+          ? `<select data-key="${key}">${opts.options.map((o) =>
+              `<option value="${o}" ${o === value ? "selected" : ""}>${o}</option>`).join("")}</select>`
+          : `<input type="${opts.type || "text"}" data-key="${key}" value="${esc(value || "")}">`;
+      return `<div class="field"><label>${label}</label>${input}</div>`;
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"]/g, (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])
+      );
+    }
+
+    function collect(holder) {
+      const obj = {};
+      holder.querySelectorAll("[data-key]").forEach((n) => {
+        let v = n.value;
+        if (n.dataset.key === "tags") v = v.split(",").map((s) => s.trim()).filter(Boolean);
+        if (n.dataset.key === "body")
+          v = v.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
+        obj[n.dataset.key] = v;
+      });
+      return obj;
+    }
+
+    function saveSection(kind, index) {
+      const holder = index === undefined ? $main :
+        $main.querySelectorAll(".card")[index];
+      const item = collect(holder);
+      if (kind === "site") {
+        DATA.site = item;
+        return { path: FILE_FOR.site, json: DATA.site, msg: `update site settings` };
+      }
+      const list = DATA[kind];
+      if (index === undefined) list.push(item);
+      else list[index] = item;
+      return { path: FILE_FOR[kind], json: list, msg: `${kind === "projects" ? "project" : kind === "posts" ? "post" : "idea"} ${list[index === undefined ? list.length - 1 : index] ? "updated" : ""}` };
+    }
+
+    function renderSection() {
+      const $sec = document.getElementById("sec");
+      if (section === "site") {
+        $sec.innerHTML =
+          field("name", DATA.site.name, "name") +
+          field("email", DATA.site.email, "email", { type: "email" }) +
+          field("accent color", DATA.site.accent, "accent") +
+          field("about (blank line = new paragraph)", DATA.site.about, "about", { multiline: true, rows: 6 }) +
+          `<button class="btn primary" id="save">publish site.json</button>`;
+        $sec.querySelector("#save").onclick = async () => {
+          DATA.site = collect($sec);
+          await publish(FILE_FOR.site, DATA.site, "update site settings");
+        };
+        return;
+      }
+
+      const kind = section; // projects | posts | ideas
+      const list = DATA[kind];
+      let html = "";
+      list.forEach((item, i) => {
+        html += `<div class="card"><div class="card-head">
+          <span class="t">${esc(item.title || "(untitled)")}</span>
+          <span>
+            <button class="btn small" data-edit="${i}">edit</button>
+            <button class="btn small danger" data-del="${i}">delete</button>
+          </span></div>`;
+        if (kind === "projects") {
+          html += itemFields(item, [
+            ["title", "title"], ["slug", "slug"], ["year", "year"],
+            ["tags (comma separated)", "tags"],
+            ["desc", "desc", true], ["app (embedded html file, no extension, or leave blank)", "app"],
+          ]);
+        } else if (kind === "posts") {
+          html += itemFields(item, [
+            ["title", "title"], ["slug", "slug"], ["date (YYYY-MM-DD)", "date"],
+            ["tags (comma separated)", "tags"],
+            ["body (blank line = new paragraph)", "body", true],
+          ]);
+        } else {
+          html += itemFields(item, [
+            ["title", "title"],
+            ["status", "status", false, ["idea", "building", "done"]],
+            ["note", "note"],
+          ]);
+        }
+        html += `<div class="editform" hidden></div>
+          <button class="btn primary" data-save="${i}" hidden>publish ${kind}.json</button></div>`;
+      });
+      html += `<button class="btn" id="add">+ add ${kind.slice(0, -1)}</button>`;
+      $sec.innerHTML = html;
+
+      $sec.querySelectorAll("[data-edit]").forEach((b) => {
+        b.onclick = () => {
+          const card = b.closest(".card");
+          const form = card.querySelector(".editform");
+          const idx = +b.dataset.edit;
+          if (!form.hidden) { form.hidden = true; card.querySelector("[data-save]").hidden = true; return; }
+          const item = list[idx];
+          const fields = kind === "projects" ? [
+            ["title", "title"], ["slug", "slug"], ["year", "year"],
+            ["tags (comma separated)", "tags"],
+            ["desc", "desc", true], ["app (embedded html file, no extension, or leave blank)", "app"],
+          ] : kind === "posts" ? [
+            ["title", "title"], ["slug", "slug"], ["date (YYYY-MM-DD)", "date"],
+            ["tags (comma separated)", "tags"],
+            ["body (blank line = new paragraph)", "body", true],
+          ] : [
+            ["title", "title"],
+            ["status", "status", false, ["idea", "building", "done"]],
+            ["note", "note"],
+          ];
+          form.innerHTML = fields.map((f) =>
+            field(f[0], Array.isArray(item[f[1]]) ? item[f[1]].join(", ") : item[f[1]], f[1],
+              f[2] ? { multiline: true, rows: 4 } : f[3] ? { options: f[3] } : {})
+          ).join("");
+          form.hidden = false;
+          card.querySelector("[data-save]").hidden = false;
+          card.querySelector("[data-save]").onclick = async () => {
+            const updated = collect(form);
+            if (updated.tags) updated.tags = splitTags(updated.tags);
+            if (updated.body) updated.body = splitParas(updated.body);
+            list[idx] = updated;
+            await publish(FILE_FOR[kind], list, `update ${kind}`);
+          };
+        };
+      });
+
+      $sec.querySelectorAll("[data-del]").forEach((b) => {
+        b.onclick = async () => {
+          const idx = +b.dataset.del;
+          if (!confirm(`delete "${list[idx].title}"? this commits immediately.`)) return;
+          list.splice(idx, 1);
+          await publish(FILE_FOR[kind], list, `remove ${kind === "projects" ? "project" : kind.slice(0, -1)} ${list[idx] ? "" : ""}`.trim());
+        };
+      });
+
+      document.getElementById("add").onclick = () => {
+        const blank = kind === "posts"
+          ? { title: "", slug: "", date: new Date().toISOString().slice(0, 10), tags: [], body: [] }
+          : kind === "projects"
+            ? { title: "", slug: "", year: String(new Date().getFullYear()), desc: "", tags: [], app: "" }
+            : { title: "", status: "idea", note: "" };
+        list.push(blank);
+        renderSection();
+        // open the fresh entry for editing
+        const cards = $sec.querySelectorAll(".card");
+        cards[cards.length - 1].querySelector("[data-edit]").click();
+      };
+    }
+
+    function itemFields(item, fields) {
+      return `<div class="preview">` + fields.map((f) => {
+        const v = item[f[1]];
+        if (v === undefined || v === "" || (Array.isArray(v) && !v.length)) return "";
+        return `<div class="field"><label>${f[0]}</label><div style="color:var(--fg);font-size:13.5px">${esc(Array.isArray(v) ? v.join(", ") : v)}</div></div>`;
+      }).join("") + `</div>`;
+    }
+
+    function splitTags(s) { return String(s).split(",").map((x) => x.trim()).filter(Boolean); }
+    function splitParas(s) { return String(s).split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean); }
+
+    async function publish(path, json, message) {
+      $main.style.opacity = 0.5;
+      try {
+        await commitFile(path, json, message);
+        // sha changed; refetch it
+        const meta = await gh(`/repos/${GH_OWNER}/${GH_REPO}/contents/${path}?ref=${GH_BRANCH}`);
+        SHAS[path] = meta.sha;
+        toast(`published — ${GH_REPO} redeploys in ~1 min`, true);
+        renderSection();
+      } catch (e) {
+        toast(e.message, false);
+      } finally {
+        $main.style.opacity = 1;
+      }
+    }
+
+    /* ================= go ================= */
+
+    if (GH_OWNER === "YOUR_GITHUB_USERNAME" || GH_REPO === "YOUR_REPO_NAME") {
+      $main.innerHTML = `<h2><span class="mark">▮</span> setup needed</h2>
+        <p class="hint">Open <code>admin.html</code> and fill in <code>GH_OWNER</code> and
+        <code>GH_REPO</code> at the top of the script, then reload this page.</p>`;
+    } else if (token()) {
+      start();
+    } else {
+      renderLogin();
+    }
+  </script>
+</body>
+</html>
