@@ -324,7 +324,7 @@
           <span style="color:var(--dim);font-size:12.5px">editing ${GH_OWNER}/${GH_REPO} · branch ${GH_BRANCH}</span>
         </div>
         <div class="tabs">
-          ${["site", "projects", "posts", "ideas"]
+          ${["site", "projects", "posts", "ideas", "ai"]
             .map(
               (s) =>
                 `<button data-sec="${s}" class="${s === section ? "active" : ""}">${s}</button>`,
@@ -410,6 +410,10 @@
 
       function renderSection() {
         const $sec = document.getElementById("sec");
+        if (section === "ai") {
+          renderAI($sec);
+          return;
+        }
         if (section === "site") {
           $sec.innerHTML =
             field("name", DATA.site.name, "name") +
@@ -620,13 +624,178 @@
           );
           SHAS[path] = meta.sha;
           toast(`published — ${GH_REPO} redeploys in ~1 min`, true);
-          renderSection();
+          renderAdmin();
         } catch (e) {
           toast(e.message, false);
         } finally {
           $main.style.opacity = 1;
         }
       }
+
+      /* ================= ai assistant (local llm) ================= */
+
+      const SCHEMA = `You edit the content files of a personal static site. Reply with ONE JSON object only — no markdown, no explanation outside it:
+{"path": "<file path>", "json": <complete new contents of that file>, "note": "<one-line summary of the change>"}
+"json" must be the ENTIRE file after the change, valid JSON matching the schema of that file exactly. Keep everything the user did not ask to change unchanged.
+
+Files and schemas:
+- content/site.json — object: {"name": string, "email": string, "accent": "#rrggbb", "about": string (paragraphs separated by \\n\\n)}
+- content/projects.json — array of {"slug": string, "title": string, "year": string, "desc": string, "tags": string[], "app": string (filename without extension, or "")}
+- content/posts.json — array of {"slug": string, "title": string, "date": "YYYY-MM-DD", "tags": string[], "body": string[] (each entry a paragraph)}
+- content/ideas.json — array of {"title": string, "status": "idea"|"building"|"done", "note": string}
+
+Slugs: lowercase, hyphenated. Match the tone of existing entries: terse, personal, no marketing speak. Pick exactly one file (the one the instruction targets).`;
+
+      function llmBase() {
+        return (localStorage.getItem("llm_base") || "").replace(/\/$/, "");
+      }
+      function llmKey() {
+        return localStorage.getItem("llm_key") || "";
+      }
+
+      function renderAI($sec) {
+        $sec.innerHTML = `
+        <div class="card">
+          <div class="card-head"><span class="t">✦ assistant settings</span></div>
+          <p class="hint">Edits are proposed by an OpenAI-compatible LLM endpoint you
+          configure below (for example a local model server on your own network).
+          Settings stay in this browser only.</p>
+          <div class="field"><label>endpoint (e.g. http://host:port/v1)</label>
+            <input type="text" data-key="base" value="${esc(llmBase())}"
+              placeholder="http://localhost:8000/v1" autocomplete="off"></div>
+          ${field("api key (leave blank if none)", llmKey(), "key")}
+          <div class="field"><label>model</label>
+            <select data-key="model" id="ai-model"><option>…</option></select>
+          </div>
+          <button class="btn small" id="ai-save">save settings</button>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="t">▮ describe an edit</span></div>
+          <p class="hint">e.g. “change my email to haris@dbasri.com”,
+          “add a project called Ink — a tiny notes app, status building”,
+          “write a post about deleting my build step”.
+          The model proposes a change; nothing is committed until you approve it.</p>
+          <div class="field"><textarea id="ai-cmd" rows="3"
+            placeholder="what should change?"></textarea></div>
+          <button class="btn primary" id="ai-go">generate</button>
+        </div>
+        <div class="card" id="ai-out" hidden>
+          <div class="card-head"><span class="t" id="ai-note"></span></div>
+          <pre id="ai-diff" style="white-space:pre-wrap;font-size:12.5px;border:1px solid var(--line);padding:10px;max-height:320px;overflow:auto"></pre>
+          <div style="display:flex;gap:10px;margin-top:10px">
+            <button class="btn primary" id="ai-apply">apply + publish</button>
+            <button class="btn" id="ai-reject">discard</button>
+          </div>
+        </div>`;
+
+        // populate model dropdown
+        const $m = document.getElementById("ai-model");
+        const saved = localStorage.getItem("llm_model");
+        (async () => {
+          if (!llmBase()) {
+            $m.innerHTML = `<option value="">(set endpoint first)</option>`;
+            return;
+          }
+          try {
+            const res = await fetch(`${llmBase()}/models`, {
+              headers: { Authorization: `Bearer ${llmKey()}` },
+            });
+            const list = await res.json();
+            $m.innerHTML = list.data
+              .map(
+                (mo) =>
+                  `<option value="${mo.id}" ${mo.id === saved ? "selected" : ""}>${mo.id}</option>`,
+              )
+              .join("");
+            if (!list.data.length) $m.innerHTML = `<option>(none)</option>`;
+          } catch {
+            $m.innerHTML = `<option value="">(server unreachable — check settings)</option>`;
+          }
+        })();
+
+        document.getElementById("ai-save").onclick = () => {
+          const v = {};
+          $sec.querySelectorAll("[data-key]").forEach((n) => (v[n.dataset.key] = n.value.trim()));
+          localStorage.setItem("llm_base", v.base);
+          localStorage.setItem("llm_key", v.key);
+          if (v.model) localStorage.setItem("llm_model", v.model);
+          toast("assistant settings saved", true);
+          renderSection();
+        };
+
+        document.getElementById("ai-go").onclick = aiGenerate;
+      }
+
+      async function aiGenerate() {
+        const $out = document.getElementById("ai-out");
+        const $pre = document.getElementById("ai-diff");
+        const cmd = document.getElementById("ai-cmd").value.trim();
+        if (!cmd) return;
+        const model = document.getElementById("ai-model").value;
+        if (!llmBase()) return toast("set an endpoint in assistant settings first", false);
+        if (!model) return toast("no model selected — save settings first", false);
+
+        document.getElementById("ai-go").disabled = true;
+        $out.hidden = false;
+        document.getElementById("ai-note").textContent = "thinking…";
+        $pre.textContent = "";
+        try {
+          const res = await fetch(`${llmBase()}/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${llmKey()}`,
+            },
+            body: JSON.stringify({
+              model,
+              temperature: 0.3,
+              messages: [
+                { role: "system", content: SCHEMA + "\n\nCurrent files:\n" + JSON.stringify(DATA, null, 1) },
+                { role: "user", content: cmd },
+              ],
+            }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error?.message || `LLM API error ${res.status}`);
+          }
+          const body = await res.json();
+          const raw = body.choices?.[0]?.message?.content || "";
+          // tolerate code fences / stray text around the json
+          const start = raw.indexOf("{");
+          const end = raw.lastIndexOf("}");
+          if (start === -1 || end <= start) throw new Error("model didn't return JSON");
+          const proposal = JSON.parse(raw.slice(start, end + 1));
+          if (!Object.values(FILE_FOR).includes(proposal.path))
+            throw new Error(`model targeted unknown file: ${proposal.path}`);
+          window._aiProposal = proposal;
+          document.getElementById("ai-note").textContent = `✦ ${proposal.note || proposal.path}`;
+          $pre.textContent = JSON.stringify(proposal.json, null, 2);
+        } catch (e) {
+          document.getElementById("ai-note").textContent = "error";
+          $pre.textContent = e.message;
+          window._aiProposal = null;
+        } finally {
+          document.getElementById("ai-go").disabled = false;
+        }
+      }
+
+      document.addEventListener("click", async (ev) => {
+        if (ev.target.id === "ai-apply") {
+          const p = window._aiProposal;
+          if (!p) return;
+          const kind = Object.keys(FILE_FOR).find((k) => FILE_FOR[k] === p.path);
+          DATA[kind] = p.json;
+          section = kind; // land on the edited tab afterwards
+          window._aiProposal = null;
+          await publish(p.path, DATA[kind], `ai: ${p.note || "content update"}`);
+        }
+        if (ev.target.id === "ai-reject") {
+          window._aiProposal = null;
+          const $out = document.getElementById("ai-out");
+          if ($out) $out.hidden = true;
+        }
+      });
 
       /* ================= go ================= */
 
